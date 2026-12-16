@@ -249,26 +249,40 @@ async function pollTwitch() {
 }
 
 function formatDuration(mins) {
-    if (mins <= 0) return "Erreicht!";
-    if (!isFinite(mins)) return "Nicht möglich";
-    const m = Math.ceil(mins);
+    if (mins <= 0) return "0 Min.";
+    if (!isFinite(mins)) return "Unbegrenzt (im Plus)";
+    const m = Math.floor(mins);
     const h = Math.floor(m / 60);
     const rem = m % 60;
     return h > 0 ? `${h}h ${rem.toString().padStart(2, '0')}m` : `${rem} Min.`;
 }
 
 function formatClock(mins) {
-    if (mins <= 0) return "Ziel bereits erreicht";
-    if (!isFinite(mins)) return "Zuschauer zu niedrig";
-    const d = new Date(Date.now() + Math.ceil(mins) * 60000);
-    return "ca. " + d.toLocaleTimeString('de-DE', {hour: '2-digit', minute: '2-digit'}) + " Uhr";
+    if (mins <= 0) return "Grenze erreicht";
+    if (!isFinite(mins)) return "Kein Verlust möglich";
+    const d = new Date(Date.now() + Math.floor(mins) * 60000);
+    return "bis ca. " + d.toLocaleTimeString('de-DE', {hour: '2-digit', minute: '2-digit'}) + " Uhr";
 }
 
-function calcNeededMinutes(currentMins, currentAvg, futureViewers, goal) {
-    if (currentMins === 0) return futureViewers >= goal ? 0 : Infinity;
-    if (currentAvg >= goal) return 0;
-    if (futureViewers <= goal) return Infinity;
-    return (currentMins * (goal - currentAvg)) / (futureViewers - goal);
+// Rechnet je nach Lage entweder "Zeit bis Ziel erreicht" ODER "Puffer-Zeit bis unter Ziel gefallen"
+function calcTimeAnalysis(currentMins, currentAvg, futureViewers, goal) {
+    if (currentMins === 0) {
+        return futureViewers >= goal
+            ? { mode: "safe", mins: Infinity }
+            : { mode: "climb", mins: Infinity };
+    }
+
+    // FALL A: Wir sind bereits ÜBER dem Ziel -> Wie lange hält der Puffer?
+    if (currentAvg >= goal) {
+        if (futureViewers >= goal) return { mode: "safe", mins: Infinity };
+        const safeMins = (currentMins * (currentAvg - goal)) / (goal - futureViewers);
+        return { mode: "drop", mins: safeMins };
+    }
+
+    // FALL B: Wir sind noch UNTER dem Ziel -> Wie lange dauert der Aufstieg?
+    if (futureViewers <= goal) return { mode: "climb", mins: Infinity };
+    const climbMins = (currentMins * (goal - currentAvg)) / (futureViewers - goal);
+    return { mode: "climb", mins: climbMins };
 }
 
 function renderUI(isLive, currentViewers, infoText) {
@@ -289,26 +303,62 @@ function renderUI(isLive, currentViewers, infoText) {
     const remMins = mins % 60;
     document.getElementById("minutes").textContent = hrs > 0 ? `${hrs}h ${remMins.toString().padStart(2, '0')}m` : `${remMins} Min.`;
 
-    const neededTarget = calcNeededMinutes(mins, avg, currentViewers, TARGET);
-    const neededBuffer = calcNeededMinutes(mins, avg, currentViewers, BUFFER);
+    const resT = calcTimeAnalysis(mins, avg, currentViewers, TARGET);
+    const resB = calcTimeAnalysis(mins, avg, currentViewers, BUFFER);
 
+    // Kachel 1 (75 CCV)
     const etaT = document.getElementById("eta-target");
-    etaT.textContent = formatDuration(neededTarget);
-    etaT.className = "stat-value " + (neededTarget === 0 ? "green" : (isFinite(neededTarget) ? "yellow" : "red"));
-    document.getElementById("clock-target").textContent = formatClock(neededTarget);
+    if (resT.mode === "safe") {
+        etaT.textContent = "Sicher! (∞)";
+        etaT.className = "stat-value green";
+        document.getElementById("clock-target").textContent = "Zuschauer über 75";
+    } else if (resT.mode === "drop") {
+        etaT.textContent = "Noch " + formatDuration(resT.mins);
+        etaT.className = "stat-value " + (resT.mins > 20 ? "green" : "yellow");
+        document.getElementById("clock-target").textContent = "Puffer hält " + formatClock(resT.mins);
+    } else {
+        etaT.textContent = isFinite(resT.mins) ? formatDuration(Math.ceil(resT.mins)) : "Nicht möglich";
+        etaT.className = "stat-value " + (isFinite(resT.mins) ? "yellow" : "red");
+        document.getElementById("clock-target").textContent = isFinite(resT.mins) ? "Ziel " + formatClock(Math.ceil(resT.mins)).replace("bis ", "") : "Zuschauer zu niedrig";
+    }
 
+    // Kachel 2 (77 CCV)
     const etaB = document.getElementById("eta-buffer");
-    etaB.textContent = formatDuration(neededBuffer);
-    etaB.className = "stat-value " + (neededBuffer === 0 ? "green" : (isFinite(neededBuffer) ? "yellow" : "red"));
-    document.getElementById("clock-buffer").textContent = formatClock(neededBuffer);
+    if (resB.mode === "safe") {
+        etaB.textContent = "Sicher! (∞)";
+        etaB.className = "stat-value green";
+        document.getElementById("clock-buffer").textContent = "Zuschauer über 77";
+    } else if (resB.mode === "drop") {
+        etaB.textContent = "Noch " + formatDuration(resB.mins);
+        etaB.className = "stat-value " + (resB.mins > 20 ? "green" : "yellow");
+        document.getElementById("clock-buffer").textContent = "Puffer hält " + formatClock(resB.mins);
+    } else {
+        etaB.textContent = isFinite(resB.mins) ? formatDuration(Math.ceil(resB.mins)) : "Nicht möglich";
+        etaB.className = "stat-value " + (isFinite(resB.mins) ? "yellow" : "red");
+        document.getElementById("clock-buffer").textContent = isFinite(resB.mins) ? "Ziel " + formatClock(Math.ceil(resB.mins)).replace("bis ", "") : "Zuschauer zu niedrig";
+    }
 
+    // Dynamische Szenario-Tabelle: Wenn über Ziel -> Abwärts-Szenarien (70, 65, 60), sonst Aufwärts-Szenarien
     const scenBody = document.getElementById("scenario-body");
     scenBody.innerHTML = "";
-    const baseV = Math.max(currentViewers, Math.ceil(TARGET) + 1);
-    const uniqueSteps = [...new Set([currentViewers, baseV + 5, baseV + 10, baseV + 15])].filter(v => v > 0);
-    uniqueSteps.forEach((v, idx) => {
+    let scenarios = [];
+
+    if (avg >= TARGET) {
+        scenarios = [...new Set([currentViewers, 70, 65, 60])].filter(v => v > 0);
+    } else {
+        const baseV = Math.max(currentViewers, Math.ceil(TARGET) + 1);
+        scenarios = [...new Set([currentViewers, baseV + 5, baseV + 10, baseV + 15])].filter(v => v > 0);
+    }
+
+    scenarios.forEach((v, idx) => {
         const label = (idx === 0 && currentViewers > 0) ? `<strong>${v} Zuschauer (aktuell)</strong>` : `${v} Zuschauer`;
-        scenBody.innerHTML += `<tr><td>${label}</td><td>${formatDuration(calcNeededMinutes(mins, avg, v, TARGET))}</td><td>${formatDuration(calcNeededMinutes(mins, avg, v, BUFFER))}</td></tr>`;
+        const s1 = calcTimeAnalysis(mins, avg, v, TARGET);
+        const s2 = calcTimeAnalysis(mins, avg, v, BUFFER);
+
+        const text1 = s1.mode === "safe" ? "Unbegrenzt" : (s1.mode === "drop" ? `Hält ${formatDuration(s1.mins)}` : (isFinite(s1.mins) ? formatDuration(Math.ceil(s1.mins)) : "Nicht möglich"));
+        const text2 = s2.mode === "safe" ? "Unbegrenzt" : (s2.mode === "drop" ? `Hält ${formatDuration(s2.mins)}` : (isFinite(s2.mins) ? formatDuration(Math.ceil(s2.mins)) : "Nicht möglich"));
+
+        scenBody.innerHTML += `<tr><td>${label}</td><td>${text1}</td><td>${text2}</td></tr>`;
     });
 
     const tbody = document.getElementById("history-body");
