@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="UTF-8">
+    <title>Browser CCV Tracker</title>
+    <style>
+        body { font-family: system-ui, sans-serif; background: #0e0e10; color: #efeff1; margin: 0; padding: 24px; }
+        .container { max-width: 760px; margin: auto; }
+        .card { background: #18181b; border-radius: 12px; padding: 22px; margin-bottom: 18px; border: 1px solid #2f2f35; }
+        .header { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+        .badge { padding: 6px 12px; border-radius: 20px; font-weight: bold; font-size: 14px; }
+        .live { background: #eb0400; color: white; }
+        .offline { background: #3a3a3d; color: #adadb8; }
+        .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 15px; margin-top: 18px; }
+        .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 15px; margin-top: 14px; }
+        .stat-box { background: #1f1f23; padding: 16px; border-radius: 10px; text-align: center; }
+        .stat-value { font-size: 28px; font-weight: 800; margin: 6px 0; }
+        .sub-value { font-size: 13px; color: #adadb8; }
+        .green { color: #00f593; }
+        .yellow { color: #ffca28; }
+        .red { color: #ff5252; }
+        .label { font-size: 12px; color: #adadb8; text-transform: uppercase; letter-spacing: 0.5px; }
+        .scroll-box { max-height: 240px; overflow-y: auto; border: 1px solid #2f2f35; border-radius: 8px; margin-top: 10px; }
+        table { width: 100%; border-collapse: collapse; font-size: 14px; }
+        thead th { position: sticky; top: 0; background: #1f1f23; z-index: 1; }
+        th, td { padding: 10px 14px; text-align: left; border-bottom: 1px solid #2f2f35; }
+        input { background: #0e0e10; border: 1px solid #3a3a3d; color: white; padding: 8px 12px; border-radius: 6px; font-size: 14px; }
+        button { background: #9147ff; color: white; border: none; padding: 8px 14px; border-radius: 6px; font-weight: bold; cursor: pointer; font-size: 14px; }
+        button:hover { background: #772ce8; }
+        button.secondary { background: #3a3a3d; }
+    </style>
+</head>
+<body>
+<div class="container">
+    <div class="card">
+        <div class="header">
+            <h2 style="margin:0;">Browser CCV Tracker</h2>
+            <span id="status-badge" class="badge offline">BEREIT</span>
+        </div>
+        <div style="display:flex; gap:10px; flex-wrap:wrap; margin-top:14px;">
+            <input type="text" id="channel-name" placeholder="Twitch Kanalname (z.B. gronkh)" style="flex:1; min-width:200px;">
+            <button onclick="loginTwitch()">1. Mit Twitch verbinden</button>
+            <button onclick="startTracking()">2. Tracking starten</button>
+            <button class="secondary" onclick="resetData()">Reset</button>
+        </div>
+        <p id="stream-info" style="color:#adadb8; margin-top:12px; margin-bottom:0;">
+            Kanalnamen eingeben und einmalig auf „1. Mit Twitch verbinden“ klicken.
+        </p>
+    </div>
+
+    <div class="card">
+        <div class="grid" style="margin-top:0;">
+            <div class="stat-box">
+                <div class="label">Aktuell Live</div>
+                <div class="stat-value" id="current-viewers">0</div>
+            </div>
+            <div class="stat-box">
+                <div class="label">1-Minuten CCV</div>
+                <div class="stat-value" id="avg-ccv">0.00</div>
+            </div>
+            <div class="stat-box">
+                <div class="label">Erfasste Zeit</div>
+                <div class="stat-value" id="minutes">0 Min.</div>
+            </div>
+        </div>
+    </div>
+
+    <div class="card">
+        <h3 style="margin-top:0; margin-bottom:4px;">Live-Restzeit-Rechner (Ziel: 75 CCV / Puffer: 77 CCV)</h3>
+        <div class="grid-2">
+            <div class="stat-box">
+                <div class="label">Bis 75 CCV (Minimum)</div>
+                <div class="stat-value" id="eta-target">-</div>
+                <div class="sub-value" id="clock-target">Uhrzeit: -</div>
+            </div>
+            <div class="stat-box">
+                <div class="label">Bis 77 CCV (Sicherheitspuffer)</div>
+                <div class="stat-value" id="eta-buffer">-</div>
+                <div class="sub-value" id="clock-buffer">Uhrzeit: -</div>
+            </div>
+        </div>
+        <table style="margin-top:16px;">
+            <thead>
+                <tr>
+                    <th>Szenario (Zuschauer ab jetzt)</th>
+                    <th>Restzeit bis 75 CCV</th>
+                    <th>Restzeit bis 77 CCV</th>
+                </tr>
+            </thead>
+            <tbody id="scenario-body"></tbody>
+        </table>
+    </div>
+
+    <div class="card">
+        <div class="header">
+            <h3 style="margin:0;">Alle Messpunkte (1-Minuten-Takt)</h3>
+            <span style="font-size:12px; color:#adadb8;">Letzter Abruf: <span id="last-update">-</span></span>
+        </div>
+        <div class="scroll-box">
+            <table>
+                <thead><tr><th>Uhrzeit</th><th>Zuschauer</th></tr></thead>
+                <tbody id="history-body"></tbody>
+            </table>
+        </div>
+    </div>
+</div>
+<script>
+const FIXED_CLIENT_ID = "eucwscwv3n8p5bo10dz5to1vidc752";
+const TARGET = 75.0;
+const BUFFER = 77.0;
+const STORAGE_KEY = "twitch_browser_ccv_tracker_v2";
+
+let timerId = null;
+let state = {
+    accessToken: "",
+    channel: "",
+    startedAt: null,
+    lastTimestamp: null,
+    history: []
+};
+
+window.onload = () => {
+    const saved = localStorage.getItem(STORAGE_KEY);
+    if (saved) {
+        try { state = { ...state, ...JSON.parse(saved) }; } catch (e) {}
+    }
+
+    if (window.location.hash.includes("access_token=")) {
+        const params = new URLSearchParams(window.location.hash.substring(1));
+        state.accessToken = params.get("access_token");
+        history.replaceState(null, null, window.location.pathname);
+        saveState();
+    }
+
+    document.getElementById("channel-name").value = state.channel || "";
+    renderUI(false, 0, "Bereit zum Starten.");
+
+    if (state.accessToken && state.channel) {
+        startTracking();
+    }
+};
+
+function saveState() {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+}
+
+function loginTwitch() {
+    const ch = document.getElementById("channel-name").value.trim().toLowerCase();
+    if (!ch) return alert("Bitte erst einen Kanalnamen eintragen!");
+
+    state.channel = ch;
+    saveState();
+
+    const redirectUri = window.location.origin + window.location.pathname;
+    const authBase = "https://id." + "twitch.tv/oauth2/authorize";
+    window.location.href = `${authBase}?client_id=${FIXED_CLIENT_ID}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=token&scope=`;
+}
+
+function startTracking() {
+    const newChannel = document.getElementById("channel-name").value.trim().toLowerCase();
+    if (!newChannel) return alert("Bitte erst einen Kanalnamen eintragen!");
+    if (!state.accessToken) return alert("Bitte zuerst auf '1. Mit Twitch verbinden' klicken!");
+
+    if (state.channel !== newChannel) {
+        state.channel = newChannel;
+        state.history = [];
+        state.startedAt = null;
+        state.lastTimestamp = null;
+    }
+    saveState();
+
+    if (timerId) clearInterval(timerId);
+    pollTwitch();
+    timerId = setInterval(pollTwitch, 60000);
+}
+
+function resetData() {
+    if (!confirm("Gespeicherte Messdaten wirklich löschen?")) return;
+    state.history = [];
+    state.startedAt = null;
+    state.lastTimestamp = null;
+    saveState();
+    renderUI(false, 0, "Daten zurückgesetzt.");
+}
+
+async function pollTwitch() {
+    const apiBase = "https://api." + "twitch.tv/helix/streams";
+    const url = `${apiBase}?user_login=${state.channel}`;
+    try {
+        const res = await fetch(url, {
+            headers: {
+                "Client-ID": FIXED_CLIENT_ID,
+                "Authorization": `Bearer ${state.accessToken}`
+            }
+        });
+
+        if (res.status === 401) {
+            document.getElementById("stream-info").textContent = "Sitzung abgelaufen – bitte erneut auf '1. Mit Twitch verbinden' klicken.";
+            clearInterval(timerId);
+            return;
+        }
+
+        const json = await res.json();
+        const nowTs = Date.now();
+        const nowStr = new Date().toLocaleTimeString("de-DE");
+        document.getElementById("last-update").textContent = nowStr;
+
+        if (json.data && json.data.length > 0) {
+            const stream = json.data[0];
+            const viewers = stream.viewer_count;
+
+            if (state.startedAt !== stream.started_at) {
+                state.history = [];
+                state.startedAt = stream.started_at;
+                state.lastTimestamp = null;
+            } else if (state.lastTimestamp && state.history.length > 0) {
+                const missingMins = Math.round((nowTs - state.lastTimestamp) / 60000) - 1;
+                if (missingMins > 0) {
+                    const lastV = state.history[state.history.length - 1].viewers;
+                    for (let i = 1; i <= missingMins; i++) {
+                        const fillTime = new Date(state.lastTimestamp + i * 60000).toLocaleTimeString("de-DE") + " (aufgefüllt)";
+                        state.history.push({ time: fillTime, viewers: lastV });
+                    }
+                }
+            }
+
+            state.history.push({ time: nowStr, viewers });
+            state.lastTimestamp = nowTs;
+            saveState();
+            renderUI(true, viewers, `${stream.game_name} — ${stream.title}`);
+        } else {
+            renderUI(false, 0, `Kanal "${state.channel}" ist aktuell offline.`);
+        }
+    } catch (err) {
+        document.getElementById("stream-info").textContent = "Netzwerkfehler beim Abruf.";
+    }
+}
+function formatDuration(mins) {
+    if (mins <= 0) return "Erreicht!";
+    if (!isFinite(mins)) return "Nicht möglich";
+    const m = Math.ceil(mins);
+    const h = Math.floor(m / 60);
+    const rem = m % 60;
+    return h > 0 ? `${h}h ${rem.toString().padStart(2, '0')}m` : `${rem} Min.`;
+}
+
+function formatClock(mins) {
+    if (mins <= 0) return "Ziel bereits erreicht";
+    if (!isFinite(mins)) return "Zuschauer zu niedrig";
+    const d = new Date(Date.now() + Math.ceil(mins) * 60000);
+    return "ca. " + d.toLocaleTimeString('de-DE', {hour: '2-digit', minute: '2-digit'}) + " Uhr";
+}
+
+function calcNeededMinutes(currentMins, currentAvg, futureViewers, goal) {
+    if (currentMins === 0) return futureViewers >= goal ? 0 : Infinity;
+    if (currentAvg >= goal) return 0;
+    if (futureViewers <= goal) return Infinity;
+    return (currentMins * (goal - currentAvg)) / (futureViewers - goal);
+}
+
+function renderUI(isLive, currentViewers, infoText) {
+    const badge = document.getElementById("status-badge");
+    badge.textContent = isLive ? "LIVE" : "OFFLINE";
+    badge.className = "badge " + (isLive ? "live" : "offline");
+    document.getElementById("stream-info").textContent = infoText;
+    document.getElementById("current-viewers").textContent = currentViewers;
+
+    const mins = state.history.length;
+    const avg = mins > 0 ? state.history.reduce((s, x) => s + x.viewers, 0) / mins : 0;
+
+    const avgEl = document.getElementById("avg-ccv");
+    avgEl.textContent = avg.toFixed(2);
+    avgEl.className = "stat-value " + (avg >= TARGET ? "green" : "yellow");
+
+    const hrs = Math.floor(mins / 60);
+    const remMins = mins % 60;
+    document.getElementById("minutes").textContent = hrs > 0 ? `${hrs}h ${remMins.toString().padStart(2, '0')}m` : `${remMins} Min.`;
+
+    const neededTarget = calcNeededMinutes(mins, avg, currentViewers, TARGET);
+    const neededBuffer = calcNeededMinutes(mins, avg, currentViewers, BUFFER);
+
+    const etaT = document.getElementById("eta-target");
+    etaT.textContent = formatDuration(neededTarget);
+    etaT.className = "stat-value " + (neededTarget === 0 ? "green" : (isFinite(neededTarget) ? "yellow" : "red"));
+    document.getElementById("clock-target").textContent = formatClock(neededTarget);
+
+    const etaB = document.getElementById("eta-buffer");
+    etaB.textContent = formatDuration(neededBuffer);
+    etaB.className = "stat-value " + (neededBuffer === 0 ? "green" : (isFinite(neededBuffer) ? "yellow" : "red"));
+    document.getElementById("clock-buffer").textContent = formatClock(neededBuffer);
+
+    const scenBody = document.getElementById("scenario-body");
+    scenBody.innerHTML = "";
+    const baseV = Math.max(currentViewers, Math.ceil(TARGET) + 1);
+    const uniqueSteps = [...new Set([currentViewers, baseV + 5, baseV + 10, baseV + 15])].filter(v => v > 0);
+    uniqueSteps.forEach((v, idx) => {
+        const label = (idx === 0 && currentViewers > 0) ? `<strong>${v} Zuschauer (aktuell)</strong>` : `${v} Zuschauer`;
+        scenBody.innerHTML += `<tr><td>${label}</td><td>${formatDuration(calcNeededMinutes(mins, avg, v, TARGET))}</td><td>${formatDuration(calcNeededMinutes(mins, avg, v, BUFFER))}</td></tr>`;
+    });
+
+    const tbody = document.getElementById("history-body");
+    tbody.innerHTML = "";
+    state.history.slice().reverse().forEach(row => {
+        tbody.innerHTML += `<tr><td>${row.time}</td><td><strong>${row.viewers}</strong></td></tr>`;
+    });
+}
+</script>
+</body>
+</html>
