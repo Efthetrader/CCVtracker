@@ -105,7 +105,7 @@
     </div>
 </div>
 <script>
-const FIXED_CLIENT_ID = "eucwscwv3n8p5bo10dz5to1vidc752";
+const FIXED_CLIENT_ID = "DEINE_CLIENT_ID_HIER_EINFUEGEN";
 const TARGET = 75.0;
 const BUFFER = 77.0;
 const STORAGE_KEY = "twitch_browser_ccv_tracker_v2";
@@ -148,7 +148,12 @@ function loginTwitch() {
     const ch = document.getElementById("channel-name").value.trim().toLowerCase();
     if (!ch) return alert("Bitte erst einen Kanalnamen eintragen!");
 
-    state.channel = ch;
+    if (state.channel !== ch) {
+        state.channel = ch;
+        state.history = [];
+        state.startedAt = null;
+        state.lastTimestamp = null;
+    }
     saveState();
 
     const redirectUri = window.location.origin + window.location.pathname;
@@ -166,8 +171,8 @@ function startTracking() {
         state.history = [];
         state.startedAt = null;
         state.lastTimestamp = null;
+        saveState();
     }
-    saveState();
 
     if (timerId) clearInterval(timerId);
     pollTwitch();
@@ -184,6 +189,14 @@ function resetData() {
 }
 
 async function pollTwitch() {
+    const nowTs = Date.now();
+    // Doppelklick-Schutz: Wenn der letzte Abruf weniger als 50 Sek. her ist, keinen doppelten Punkt speichern
+    if (state.lastTimestamp && (nowTs - state.lastTimestamp) < 50000 && state.history.length > 0) {
+        const lastEntry = state.history[state.history.length - 1];
+        renderUI(true, lastEntry.viewers, "Tracking läuft bereits (warte auf nächsten Minuten-Tick)...");
+        return;
+    }
+
     const apiBase = "https://api." + "twitch.tv/helix/streams";
     const url = `${apiBase}?user_login=${state.channel}`;
     try {
@@ -201,7 +214,6 @@ async function pollTwitch() {
         }
 
         const json = await res.json();
-        const nowTs = Date.now();
         const nowStr = new Date().toLocaleTimeString("de-DE");
         document.getElementById("last-update").textContent = nowStr;
 
@@ -235,6 +247,7 @@ async function pollTwitch() {
         document.getElementById("stream-info").textContent = "Netzwerkfehler beim Abruf.";
     }
 }
+
 function formatDuration(mins) {
     if (mins <= 0) return "Erreicht!";
     if (!isFinite(mins)) return "Nicht möglich";
